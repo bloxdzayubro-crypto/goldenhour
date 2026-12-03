@@ -18,8 +18,8 @@
 // 注意: ここに書く名前は、"bloxd" で始められない(エンジン予約)。
 
 // ───── 調整用の値(立体感) ─────
-const RELIEF_DEPTH: f32 = 0.10;                      // 凹凸の深さ(大きいほど、はっきり)
-const CAVITY: f32 = 1.8;                             // くぼみを暗く・出っ張りを明るく(0.0 = なし)
+const RELIEF_DEPTH: f32 = 0.16;                      // 凹凸の深さ(大きいほど、はっきり)
+const CAVITY: f32 = 2.5;                             // くぼみを暗く・出っ張りを明るく(0.0 = なし)
 const BEVEL: f32 = 0.0;                              // ブロックの縁の面取りの大きさ(0.0 = なし。境界線が目立つので、既定は切ってある)
 const BEVEL_WIDTH: f32 = 0.10;                       // 面取りの幅(ブロックの辺に対する割合)
 const EDGE_DARK: f32 = 0.0;                          // ブロックの縁の溝の暗さ(0.0 = なし)
@@ -27,10 +27,10 @@ const ORE_RAISE: f32 = 0.60;                         // 鉱石(色つき・明�
 const ORE_SHINE: f32 = 0.45;                         // 鉱石の宝石のような輝き(0.0 = なし)
 const ORE_GLOW: f32 = 0.10;                          // 鉱石の色の粒の、自分自身の発光(0.0 = なし)。ダイヤの水色などが、際立つ
 const METAL_SHEEN: f32 = 0.70;                       // 金属(鉄・銀・金など)の質感の強さ(0.0 = なし)。アイテム・防具・mob(ゴーレムなど)に効く
-const SHADOW_SOFT: f32 = 0.55;                       // 影のふちを、ぼかす度合い(0.0 = 鋭いまま、1.0 = ブロック 1 つぶんのぼかし)
-const SHADOW_FALLOFF: f32 = 1.7;                     // 大きいほど、影のふちが薄く、中心だけ濃い(1.0 = 一様)
-const SHADOW_FAR: f32 = 0.30;                        // 遠くの影を、どれだけ薄くするか
-const SHADOW_STRENGTH: f32 = 0.80;                   // 影の濃さ(1.0 = 標準どおり、0.0 = 影なし)
+const FACE_SHADE: f32 = 1.0;                          // 面の向きで明るさを変える強さ(立体感。0.0 = なし)
+const SHADOW_SOFT: f32 = 0.35;                       // 影のふちを、ぼかす度合い(0.0 = 鋭いまま、1.0 = ブロック 1 つぶんのぼかし)
+const SHADOW_FAR: f32 = 0.15;                        // 遠くの影を、どれだけ薄くするか
+const SHADOW_STRENGTH: f32 = 0.90;                   // 影の濃さ(1.0 = 標準どおり、0.0 = 影なし)
 const SUN_BOOST: f32 = 0.28;                         // 日向をさらに明るく(日向と影の差を強める。0.0 = なし)
 const SHAFT: f32 = 0.20;                             // 光の筋の強さ(0.0 = なし)
 const SHAFT_DENSITY: f32 = 0.012;                    // 空気の濃さ(大きいほど、遠くまで筋が見える)
@@ -115,9 +115,9 @@ const CLOUD_DRIFT: f32 = 0.55;                          // 雲の流れる速さ
 const CLOUD_OPACITY: f32 = 0.92;                        // 雲の濃さ
 
 // ───── 調整用の値(水への出入り・水中の泡) ─────
-const SPLASH_RINGS: f32 = 1.0;                          // 目が水面の近くにあるとき、自分の周りに広がる波紋と泡の強さ(0.0 = なし)
-const SPLASH_NEAR: f32 = 0.45;                          // 目が水面から、この距離(ブロック)以内なら、全開
-const SPLASH_FAR: f32 = 1.9;                            // これより離れると、出ない
+const SPLASH_RINGS: f32 = 1.5;                          // 目が水面の近くにあるとき、自分の周りに広がる波紋と泡の強さ(0.0 = なし)
+const SPLASH_NEAR: f32 = 0.8;                          // 目が水面から、この距離(ブロック)以内なら、全開
+const SPLASH_FAR: f32 = 3.2;                            // これより離れると、出ない
 const BUBBLES: f32 = 1.0;                               // 水中で、立ちのぼる泡の量(0.0 = なし)
 const BUBBLE_CELL: f32 = 1.3;
 const BUBBLE_DENSITY: f32 = 0.34;
@@ -619,8 +619,8 @@ fn shade(surface: BloxdSurface, light: BloxdLightIn, modelMix: f32) -> vec3f {
     // 影のふち: 鋭い影と、ぼかした影(ブロックの影を、1 ブロックぶんぼかしたもの)を混ぜ、暗さを曲線で弱めて、ふちほど薄く、中心だけ濃くする。遠くは、さらに薄く。
     let shadowHard = bloxdShadow();
     let shadowSoft = bloxdAirShadow(1.0);
-    let penumbra = mix(shadowHard, shadowSoft, SHADOW_SOFT);
-    let shadowFull = 1.0 - pow(saturate(1.0 - penumbra), SHADOW_FALLOFF) * (1.0 - SHADOW_FAR * smoothstep(40.0, 110.0, eyeDist));
+    let edgeLift = (1.0 - shadowHard) * SHADOW_SOFT * smoothstep(0.35, 0.95, shadowSoft);
+    let shadowFull = 1.0 - saturate(1.0 - shadowHard - edgeLift) * (1.0 - SHADOW_FAR * smoothstep(50.0, 130.0, eyeDist));
     let shadowBlocks = bloxdAirShadow(clamp(1.0 - 0.4 / max(eyeDist, 0.5), 0.0, 1.0));
     let blocksOnly = max(shadowFull, shadowBlocks);
     let shadowMix = mix(blocksOnly, shadowFull, PLAYER_SHADOW * (1.0 - modelMix));
@@ -648,6 +648,10 @@ fn shade(surface: BloxdSurface, light: BloxdLightIn, modelMix: f32) -> vec3f {
     let lam1 = saturate(dot(rn, towardLight));
     let ratio = mix(1.0, clamp(lam1 / max(lam0, 0.25), 0.25, 1.9), step(0.05, lam0));
     c = c * ((1.0 - share) + share * ratio * shadow);
+
+    // 面の向きの明暗: 上は明るく、東西の面は暗め、南北はその中間、下はもっと暗く。ブロックの形が立つ。
+    let faceTone = select(0.74, 1.08, n.y > 0.0) * abs(n.y) + 0.80 * abs(n.x) + 0.93 * abs(n.z);
+    c = c * mix(1.0, faceTone, FACE_SHADE * mix(1.0, 0.45, modelMix));
 
     // 日向をさらに明るく: 日向と影の差(コントラスト)が出て、陽ざしの強さが出る。
     c = c * (1.0 + SUN_BOOST * sunny * sv * (1.0 - 0.7 * modelMix));
