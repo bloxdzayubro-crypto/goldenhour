@@ -114,6 +114,16 @@ const CLOUD_COVER: f32 = 0.52;                          // 雲の出やすさ(�
 const CLOUD_DRIFT: f32 = 0.55;                          // 雲の流れる速さ(マス/秒)
 const CLOUD_OPACITY: f32 = 0.92;                        // 雲の濃さ
 
+// ───── 調整用の値(水への出入り・水中の泡) ─────
+const SPLASH_RINGS: f32 = 1.0;                          // 目が水面の近くにあるとき、自分の周りに広がる波紋と泡の強さ(0.0 = なし)
+const SPLASH_NEAR: f32 = 0.45;                          // 目が水面から、この距離(ブロック)以内なら、全開
+const SPLASH_FAR: f32 = 1.9;                            // これより離れると、出ない
+const BUBBLES: f32 = 1.0;                               // 水中で、立ちのぼる泡の量(0.0 = なし)
+const BUBBLE_CELL: f32 = 1.3;
+const BUBBLE_DENSITY: f32 = 0.34;
+const BUBBLE_SIZE: f32 = 0.040;
+const BUBBLE_RISE: f32 = 0.85;                          // 立ちのぼる速さ(ブロック/秒)
+
 // ───── 小さな道具 ─────
 fn luma(c: vec3f) -> f32 {
     return dot(c, vec3f(0.2126, 0.7152, 0.0722));
@@ -428,6 +438,84 @@ fn snowFlakes(c: vec3f, light: BloxdLightIn, amount: f32, sv: f32, sky: f32) -> 
     return c;
 }
 
+// 水中の泡: 視線の途中の区画を調べ、泡(明るい縁の輪と、小さな光の点)を手前に重ねる。amount = 水中らしさ。
+fn waterBubbles(c: vec3f, position: vec3f, amount: f32, sky: f32) -> vec3f {
+    if (amount < 0.45 || BUBBLES <= 0.0) {
+        return c;
+    }
+    let eye = bloxdEyePosition();
+    let toSurface = position - eye;
+    let surfaceDistance = length(toSurface);
+    let d = toSurface / max(surfaceDistance, 0.001);
+    let reach = min(surfaceDistance, 8.0);
+    let t = bloxdSeconds();
+    let rise = t * BUBBLE_RISE;
+    var across = cross(d, vec3f(0.0, 1.0, 0.0));
+    if (dot(across, across) < 0.0001) {
+        across = vec3f(1.0, 0.0, 0.0);
+    }
+    across = normalize(across);
+    let along = cross(across, d);
+    let origin = vec3f(bloxdRenderOffset() % vec3i(3072));
+    for (var i = 0; i < 8; i++) {
+        let s = (f32(i) + 0.5) * 1.0;
+        if (s > reach + BUBBLE_CELL) {
+            break;
+        }
+        // 区画の並びを下へ動かす = 泡が上へ昇って見える。
+        let sliding = eye + origin + d * s - vec3f(0.0, rise, 0.0);
+        let cell = vec3i(floor(sliding / BUBBLE_CELL));
+        if (blockHash(cell + vec3i(23, 5, 61)) > BUBBLE_DENSITY) {
+            continue;
+        }
+        let h2 = blockHash(cell + vec3i(2, 41, 9));
+        let h3 = blockHash(cell + vec3i(-13, 7, 33));
+        let phase = h2 * bloxdTau;
+        let inCell = 0.2 + 0.6 * vec3f(h2, h3, blockHash(cell + vec3i(8, -4, 27)));
+        let wobble = vec3f(sin(t * 2.1 + phase), 0.0, cos(t * 1.7 + phase * 1.4)) * 0.09;
+        let bubble = (vec3f(cell) + inCell) * BUBBLE_CELL + vec3f(0.0, rise, 0.0) + wobble - origin;
+        let offset = bubble - eye;
+        let depth = dot(offset, d);
+        if (depth < 0.35 || depth > surfaceDistance - 0.05) {
+            continue;
+        }
+        let off = offset - d * depth;
+        let on = vec2f(dot(off, across), dot(off, along));
+        let size = BUBBLE_SIZE * (0.5 + 1.1 * h3);
+        let q = length(on) / size;
+        if (q < 1.0) {
+            let rim = smoothstep(0.55, 0.92, q) * (1.0 - smoothstep(0.92, 1.0, q));
+            let glint = 1.0 - smoothstep(0.10, 0.28, length(on / size - vec2f(-0.34, 0.38)));
+            let a = saturate(0.10 + rim * 0.75 + glint) * BUBBLES * smoothstep(0.45, 0.75, amount);
+            return mix(c, vec3f(0.80, 0.95, 1.0) * (0.45 + 0.55 * sky), a);
+        }
+    }
+    return c;
+}
+
+// 目が水面の近くにあるときの、自分の周りの波紋: xy = 波の傾き、z = 泡の白さ。eyeHeight = 目の高さ - 水面の高さ。
+fn selfRipples(position: vec3f, eyeHeight: f32) -> vec3f {
+    let near = 1.0 - smoothstep(SPLASH_NEAR, SPLASH_FAR, abs(eyeHeight));
+    if (near <= 0.0 || SPLASH_RINGS <= 0.0) {
+        return vec3f(0.0);
+    }
+    let rel = position.xz - bloxdEyePosition().xz;
+    let d = length(rel);
+    if (d > 5.0) {
+        return vec3f(0.0);
+    }
+    let t = bloxdSeconds();
+    let phase = d * 9.0 - t * 9.5;
+    let fade = exp(-d * 0.75) * near * SPLASH_RINGS;
+    let slope = (rel / max(d, 0.001)) * cos(phase) * fade * 0.28;
+    // 泡: 体のまわりの白い輪と、波の頂。ノイズで、ちぎれた泡にする。
+    let grain = bloxdValueNoise2d(bloxdWorldPosition(position).xz * 7.0 + vec2f(t * 1.3, -t)).x;
+    let collar = exp(-pow((d - 0.55) * 3.2, 2.0));
+    let crest = smoothstep(0.55, 1.0, sin(phase));
+    let foam = saturate((collar * 0.9 + crest * 0.45) * smoothstep(0.35, 0.75, grain)) * fade * 1.6;
+    return vec3f(slope, saturate(foam));
+}
+
 // ───── 空と雲 ─────
 // 雲の模様: 512x512 に 1 回だけ焼く。端がつながる(周期)勾配ノイズを、4 段重ねる。0 より大きい所が雲。
 fn bloxdCloudTexture(texel: vec2i) -> f32 {
@@ -668,7 +756,8 @@ fn shade(surface: BloxdSurface, light: BloxdLightIn, modelMix: f32) -> vec3f {
     // 雪のブロックだけ: テクスチャの名前(snow.png・packed_snow.png)で見分ける。白い羊毛・コンクリート・石英などでは、降らない。
     let isSnow = light.textureId == bloxdTextureIdSnow || light.textureId == bloxdTextureIdPackedSnow;
     let snowy = select(0.0, 1.0, isSnow) * (1.0 - modelMix);
-    return snowFlakes(withLeaves, light, snowy, sv, sky);
+    let withSnow = snowFlakes(withLeaves, light, snowy, sv, sky);
+    return waterBubbles(withSnow, light.position, underwaterAmount(light), sky);
 }
 
 // ───── 地形(水とモデル以外のブロック) ─────
@@ -924,6 +1013,12 @@ fn bloxdLiquidLight(surface: BloxdSurface, light: BloxdLightIn) -> BloxdLight {
     if (abs(light.normal.y) > 0.5) {
         n = waterNormal(wp.xz, t, 1.0 - smoothstep(25.0, 70.0, eyeDist));
     }
+    // 目が水面の近くにある(水に入る・出る・泳ぐ)ときは、自分の周りに波紋と泡。
+    var splash = vec3f(0.0);
+    if (abs(light.normal.y) > 0.5) {
+        splash = selfRipples(light.position, bloxdEyePosition().y - light.position.y);
+        n = normalize(n - vec3f(splash.x, 0.0, splash.y));
+    }
 
     let view = normalize(light.position - bloxdEyePosition());
     let facing = saturate(dot(-view, n));
@@ -949,6 +1044,7 @@ fn bloxdLiquidLight(surface: BloxdSurface, light: BloxdLightIn) -> BloxdLight {
         c = mix(c, vec3f(0.92, 0.97, 1.0) * (0.45 + 0.55 * sky) * (0.6 + 0.4 * sv), foam * 0.55 * clear);
     }
 
+    c = mix(c, vec3f(0.92, 0.97, 1.0) * (0.40 + 0.60 * sky) * (0.65 + 0.35 * sv), splash.z * 0.85);
     c = mix(c, grade(shoulder(c * WATER_BRIGHT)), clear);
     c = c + shafts(light, sun, sunColour);
     o.colour = addHaze(c, light, sun);
@@ -964,6 +1060,7 @@ fn bloxdLiquidLight(surface: BloxdSurface, light: BloxdLightIn) -> BloxdLight {
         let shimmer = 0.85 + 0.15 * sin(t * 1.4 + wp.x * 2.0 + wp.z * 1.7);
         let ceiling = mix(skyThrough * 0.95, mirror * shimmer, tir);
         o.colour = mix(ceiling, light.fogColour, fogAmount(light) * 0.5);
+        o.colour = waterBubbles(o.colour, light.position, max(underwaterAmount(light), 0.8), sky);
     }
     return o;
 }
