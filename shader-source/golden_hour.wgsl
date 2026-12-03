@@ -104,6 +104,16 @@ const WATER_RING_DENSITY: f32 = 0.75;                // 区画のうち、波紋
 const WATER_SPLASH: f32 = 1.0;                       // 波紋の起きた瞬間の、水しぶき(白い泡)の強さ
 const UNDERWATER_FX: f32 = 1.0;                      // 水中の演出(底の光の網目・青緑の色味)の強さ(0.0 = なし)
 
+// ───── 調整用の値(空と雲。Earth の空を使うゲームで効く) ─────
+const SKY_ZENITH_TINT: vec3f = vec3f(0.84, 0.95, 1.14); // 真上の青を、深くする
+const SKY_SUNSET_GLOW: vec3f = vec3f(0.60, 0.24, 0.05); // 朝夕の地平線の焼け色
+const SKY_SUN_HALO: vec3f = vec3f(1.00, 0.76, 0.46);    // 太陽のまわりの光の輪
+const CLOUD_ALT: f32 = 180.0;                           // 雲の高さ(ワールドのブロック)
+const CLOUD_BLOCKS: f32 = 5.0;                          // 雲の模様の 1 マスが、何ブロックか(大きいほど、雲が大きい)
+const CLOUD_COVER: f32 = 0.52;                          // 雲の出やすさ(小さいほど、雲が多い)
+const CLOUD_DRIFT: f32 = 0.55;                          // 雲の流れる速さ(マス/秒)
+const CLOUD_OPACITY: f32 = 0.92;                        // 雲の濃さ
+
 // ───── 小さな道具 ─────
 fn luma(c: vec3f) -> f32 {
     return dot(c, vec3f(0.2126, 0.7152, 0.0722));
@@ -165,14 +175,7 @@ fn hash21(p: vec2f) -> f32 {
 
 // なめらかなノイズ(0〜1)。
 fn vnoise(p: vec2f) -> f32 {
-    let i = floor(p);
-    let fr = fract(p);
-    let u = fr * fr * (vec2f(3.0) - 2.0 * fr);
-    let a = hash21(i);
-    let b = hash21(i + vec2f(1.0, 0.0));
-    let c = hash21(i + vec2f(0.0, 1.0));
-    let d = hash21(i + vec2f(1.0, 1.0));
-    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+    return bloxdValueNoise2d(p).x;
 }
 
 // 3 段重ねのノイズ(0〜1 あたり)。
@@ -211,7 +214,10 @@ fn shafts(light: BloxdLightIn, sun: vec3f, sunColour: vec3f) -> vec3f {
     let dist = distance(light.position, eye);
     let view = (light.position - eye) / max(dist, 0.001);
     let phase = 0.15 + 0.85 * pow(saturate(dot(view, sun)), 8.0);
-    let sunny = (bloxdAirShadow(0.15) + bloxdAirShadow(0.35) + bloxdAirShadow(0.55) + bloxdAirShadow(0.75) + bloxdAirShadow(0.92)) * 0.2;
+    // 1 回の呼び出しで 8 段ぶんの平均。ずらし量を場所ごとに変えて、段の縞を目立たなくする。
+    let wq = bloxdWorldPosition(light.position);
+    let dither = bloxdValueNoise2dLattice(vec2i(floor(wq.xz * 11.0 + vec2f(wq.y * 7.0, wq.y * 3.0)))).x;
+    let sunny = bloxdAirShadowSteps(dither, 8u);
     let density = 1.0 - exp(-dist * SHAFT_DENSITY);
     let uw = underwaterAmount(light);
     let shaftColour = mix(sunColour, light.fogColour * 1.4, uw);
@@ -422,6 +428,76 @@ fn snowFlakes(c: vec3f, light: BloxdLightIn, amount: f32, sv: f32, sky: f32) -> 
     return c;
 }
 
+// ───── 空と雲 ─────
+// 雲の模様: 512x512 に 1 回だけ焼く。端がつながる(周期)勾配ノイズを、4 段重ねる。0 より大きい所が雲。
+fn bloxdCloudTexture(texel: vec2i) -> f32 {
+    let p = vec2f(texel) / f32(bloxdCloudTextureSize);
+    var v = bloxdGradientNoise2dPeriodic(p * 6.0, vec2f(6.0), vec2i(3, 11)).x * 0.52;
+    v = v + bloxdGradientNoise2dPeriodic(p * 13.0, vec2f(13.0), vec2i(71, 29)).x * 0.27;
+    v = v + bloxdGradientNoise2dPeriodic(p * 29.0, vec2f(29.0), vec2i(131, 47)).x * 0.14;
+    v = v + bloxdGradientNoise2dPeriodic(p * 61.0, vec2f(61.0), vec2i(17, 197)).x * 0.07;
+    return v - CLOUD_COVER;
+}
+
+// ワールドの水平位置 → 雲の模様の座標(風で流れる)。
+fn cloudTexelAt(worldXZ: vec2f) -> vec2f {
+    return worldXZ / CLOUD_BLOCKS + vec2f(1.0, 0.35) * bloxdSeconds() * CLOUD_DRIFT;
+}
+
+// 雲の濃さ(0〜1)。4 点を読んで、なめらかに。
+fn cloudDensity(q: vec2f) -> f32 {
+    let c = q - 0.5;
+    let i = vec2i(floor(c));
+    let f = c - floor(c);
+    let a = bloxdCloudTexel(i);
+    let b = bloxdCloudTexel(i + vec2i(1, 0));
+    let d = bloxdCloudTexel(i + vec2i(0, 1));
+    let e = bloxdCloudTexel(i + vec2i(1, 1));
+    return smoothstep(0.0, 0.16, mix(mix(a, b, f.x), mix(d, e, f.x), f.y));
+}
+
+// Earth の空(プログラムで描く空)を使うゲームの空: 深い青、朝夕の焼け、太陽の光の輪、流れる雲。
+// 太陽・月・星は、このあとでエンジンが描く(雲で隠れた分は、出ない)。
+fn bloxdSkyLight(sky: BloxdSkyIn) -> BloxdSky {
+    var s = bloxdDefaultSkyLight(sky);
+    let d = normalize(sky.direction);
+    let sun = bloxdSunDirection();
+    let sv = sunVisible(sun);
+    let warmth = sunsetAmount(sun);
+    let up = saturate(d.y);
+    let toward = saturate(dot(d, sun));
+
+    var col = s.colour * mix(vec3f(1.0), SKY_ZENITH_TINT, up * sv);
+    col = col + SKY_SUNSET_GLOW * warmth * pow(1.0 - up, 4.0) * (0.30 + 0.70 * pow(toward, 3.0));
+    col = col + SKY_SUN_HALO * (pow(toward, 90.0) * 0.28 + pow(toward, 9.0) * 0.07) * sv;
+
+    // 雲: 目から視線の方向に、雲の高さの面と交わる所の模様を読む。地平線の近くは薄くする。
+    var cover = 0.0;
+    if (d.y > 0.015) {
+        let eye = bloxdEyePosition() + vec3f(bloxdRenderOffset());
+        let reach = max(CLOUD_ALT - eye.y, 24.0) / d.y;
+        let q = cloudTexelAt(eye.xz + d.xz * reach);
+        let dens = cloudDensity(q);
+        if (dens > 0.001) {
+            // 太陽側の少し先の濃さで、陰影をつける(厚い所の底は暗く、ふちは明るい)。
+            let sunSide = cloudDensity(q + normalize(sun.xz + vec2f(0.0001, 0.0)) * 4.0);
+            let lit = saturate(1.0 - sunSide * 0.62);
+            let dayLit = mix(vec3f(1.04, 1.03, 1.00), vec3f(1.20, 0.74, 0.46), warmth);
+            let dayShade = mix(vec3f(0.58, 0.65, 0.78), vec3f(0.42, 0.32, 0.42), warmth);
+            var cloudColour = mix(dayShade, dayLit, lit);
+            cloudColour = mix(vec3f(0.040, 0.052, 0.085) + vec3f(0.03) * lit, cloudColour, sv);
+            // 太陽の前の薄い雲は、まぶしく光る(銀の縁)。
+            cloudColour = cloudColour + SKY_SUN_HALO * pow(toward, 8.0) * (1.0 - dens) * 0.55 * sv;
+            let fade = smoothstep(0.015, 0.16, d.y);
+            cover = dens * fade * CLOUD_OPACITY;
+            col = mix(col, cloudColour, cover);
+        }
+    }
+    bloxdSetCloudCover(cover);
+    s.colour = col;
+    return s;
+}
+
 // ───── 光の仕上げ(地形とモデルで共通) ─────
 // modelMix: 0 = 地形(ブロック)、1 = モデル(プレイヤー・mob・アイテム)。
 // モデルは、テクスチャの凹凸・くぼみ・強い影・強いコントラストを使わない(ごちゃついて、暗く見えるため)。
@@ -467,8 +543,13 @@ fn shade(surface: BloxdSurface, light: BloxdLightIn, modelMix: f32) -> vec3f {
     let sunny = max(share * shadow, canopy * dappleSpots * DAPPLE * share);
 
     // 雲の影: 日向の光だけを、ゆっくり暗くする。
-    let cloudNoise = fbm(wp.xz * CLOUD_SCALE + vec2f(t * CLOUD_SPEED, t * CLOUD_SPEED * 0.35));
-    let cloud = smoothstep(0.50, 0.78, cloudNoise);
+    // 空の雲と同じ模様を、この場所から太陽の方向へたどった所で読む(空の雲の下に、影が落ちる)。太陽が無い(画像の空の)ゲームでは、影なし。
+    let hasSun = dot(bloxdSunDirection(), bloxdSunDirection()) > 0.0001;
+    let climb = max(CLOUD_ALT - wp.y, 0.0) / max(sun.y, 0.15);
+    var cloud = 0.0;
+    if (hasSun) {
+        cloud = cloudDensity(cloudTexelAt(wp.xz + sun.xz * climb));
+    }
     let sunLeft = 1.0 - CLOUD_SHADOW * cloud * sv;
 
     // 標準の光(エンジンの計算そのまま)を土台にする。
@@ -783,15 +864,10 @@ fn waterNormal(p: vec2f, t: f32, detail: f32) -> vec3f {
 // 水面に映る空: 水平線は霧の色、上は青く。薄い雲と、太陽のまわりのぼんやりした光。
 fn waterSky(r: vec3f, light: BloxdLightIn, sun: vec3f, sunColour: vec3f, t: f32) -> vec3f {
     let sv = sunVisible(sun);
-    let up = saturate(r.y);
-    var col = mix(light.fogColour, light.fogColour * vec3f(0.65, 0.85, 1.35), pow(up, 0.6));
-    // 雲: 視線の向きを、空の平面に投げて、ノイズを引く。
-    let cp = r.xz / (r.y + 0.25) * 0.9 + vec2f(t * 0.02, t * 0.008);
-    let cl = smoothstep(0.52, 0.80, fbm(cp)) * smoothstep(0.02, 0.25, r.y);
-    let cloudColour = mix(light.fogColour * 1.1, sunColour * 0.95 + vec3f(0.1), sv * 0.6);
-    col = mix(col, cloudColour, cl * WATER_CLOUDS);
-    col = col + sunColour * pow(saturate(dot(r, sun)), 12.0) * 0.25 * sv;
-    return col * (0.35 + 0.65 * light.skyLight);
+    // 空の色そのもの(Earth の空なら雲も、画像の空ならその画像)。
+    var col = bloxdSky(normalize(vec3f(r.x, max(r.y, 0.02), r.z)));
+    col = col + sunColour * pow(saturate(dot(r, sun)), 12.0) * 0.18 * sv;
+    return col * (0.30 + 0.70 * light.skyLight);
 }
 
 fn bloxdLiquidSurface(surface: BloxdSurfaceIn) -> BloxdSurface {

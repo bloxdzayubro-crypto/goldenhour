@@ -11,17 +11,23 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const packDir = path.resolve(process.argv[2] ?? path.join(here, "../pack"));
 const clientDir = path.join(here, "_client");
 
-// 公式の JS 接着剤(wasm-bindgen)を取り出す。
+// 公式の JS 接着剤(wasm-bindgen)を取り出す。クライアントの更新で、変数名や目印が変わるので、「書き出し(export)の表」から名前を引く。
 const src = fs.readFileSync(path.join(clientDir, "compiler_chunk.js"), "utf8");
-const a = src.indexOf("class qQ{");
-const b = src.indexOf("var EQ=wQ(2811)");
+const a = src.indexOf("class ");
+const b = src.indexOf("var uU=yU(");
 if (a < 0 || b < 0) throw new Error("コンパイラの接着剤が見つからない(クライアントの構造が変わった可能性)");
+const exp = src.match(/yU\.d\(qU,\{([^}]*)\}\)/)[1];
+const exportsMap = Object.fromEntries([...exp.matchAll(/(\w+):\(\)=>(\w+)/g)].map((m) => [m[1], m[2]]));
+// 版 11.8dda03c2 の対応: TE=compile, pY=apiNum, bVU=hdrVer, initSync=initSync
+const local = (k) => exportsMap[k];
 const api = new Function(
-  src.slice(a, b) + "\nreturn {compile:oQ,apiNum:bQ,initSync:hQ,hdrVer:YQ};"
+  src.slice(a, b) + `
+return {compile:${local("TE")},apiNum:${local("pY")},initSync:${local("initSync")},hdrVer:${local("bVU")}};`
 )();
 api.initSync({ module: fs.readFileSync(path.join(clientDir, "shader_pack.wasm")) });
 const API = api.apiNum();
-const programs = ["terrain", "liquid", "model"]; // 公式の並び順(chunk 内の LQ.d)
+// 版 11.8dda03c2 から、空(sky)の種類が増えた。並び: [地形, 液体, モデル, 空] × [許可, 厳格]
+const programs = ["terrain", "liquid", "model", "sky"];
 const keyOf = (i) => `${i >= programs.length ? "strict" : "allow"}/${programs[i % programs.length]}`;
 
 // パックを読む。
@@ -56,8 +62,8 @@ const pack = api.compile(
   [],
   []
 );
-const errors = JSON.parse(pack.errorsJson);
-const offInStrict = JSON.parse(pack.offInStrictJson);
+const errors = JSON.parse(pack.NVU ?? pack.errorsJson);
+const offInStrict = JSON.parse(pack.zVU ?? pack.offInStrictJson);
 const names = Array.from(pack.validationModuleKeys);
 const codes = pack.validationModuleCodes;
 
